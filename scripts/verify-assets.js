@@ -1,0 +1,130 @@
+#!/usr/bin/env node
+'use strict';
+
+const { createHash } = require('node:crypto');
+const fs = require('node:fs/promises');
+
+const COMPONENTS = {
+  launcher: 'launcher',
+  'game-pack': 'gamePack'
+};
+
+function usage() {
+  return `Usage:
+  node scripts/verify-assets.js [--manifest PATH] [--component launcher|game-pack]
+
+Options:
+  --manifest   Manifest path (default: manifests/latest.json)
+  --component  Verify one component (default: all configured components)
+  --help       Show this help`;
+}
+
+function parseArgs(argv) {
+  const options = { manifest: 'manifests/latest.json' };
+  for (let index = 0; index < argv.length; index += 1) {
+    const option = argv[index];
+    if (option === '--help') {
+      options.help = true;
+      continue;
+    }
+    if (!['--manifest', '--component'].includes(option)) {
+      throw new Error(`Unknown option: ${option}`);
+    }
+    const value = argv[index + 1];
+    if (!value || value.startsWith('--')) throw new Error(`Missing value for ${option}`);
+    index += 1;
+    options[option.slice(2)] = value;
+  }
+  return options;
+}
+
+async function hashUrl(url) {
+  const headers = { 'User-Agent': 'thamizhan-roleplay-release-verifier' };
+  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  const response = await fetch(url, { headers, redirect: 'follow' });
+  if (!response.ok || !response.body) {
+    throw new Error(`Download failed (${response.status} ${response.statusText}).`);
+  }
+  const hash = createHash('sha256');
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    hash.update(chunk);
+  }
+  return { sha256: hash.digest('hex'), size };
+}
+
+function validateAsset(asset, componentName) {
+  if (!asset || typeof asset.name !== 'string' || typeof asset.url !== 'string') {
+    throw new Error(`${componentName} contains an incomplete asset entry.`);
+  }
+  if (!Number.isSafeInteger(asset.size) || asset.size < 0 || !/^[a-f0-9]{64}$/i.test(asset.sha256 ?? '')) {
+    throw new Error(`${componentName}/${asset.name} has an invalid size or SHA-256 value.`);
+  }
+  let url;
+  try {
+    url = new URL(asset.url);
+  } catch {
+    throw new Error(`${componentName}/${asset.name} has an invalid asset URL.`);
+  }
+  if (url.protocol !== 'https:' || url.hostname !== 'github.com' || !url.pathname.includes('/releases/download/')) {
+    throw new Error(`${componentName}/${asset.name} is not a GitHub Release asset URL.`);
+  }
+}
+
+async function verifyManifest(manifest, options = {}, logger = console) {
+  if (manifest.schemaVersion !== 1 || !manifest.components || typeof manifest.components !== 'object') {
+    throw new Error('Manifest has an unsupported structure.');
+  }
+  if (options.component && !Object.hasOwn(COMPONENTS, options.component)) {
+    throw new Error('--component must be launcher or game-pack.');
+  }
+
+  const selections = options.component
+    ? [[options.component, COMPONENTS[options.component]]]
+    : Object.entries(COMPONENTS);
+  let count = 0;
+  for (const [componentName, key] of selections) {
+    const component = manifest.components[key];
+    if (component === null || component === undefined) continue;
+    if (typeof component.version !== 'string' || !component.version || !Array.isArray(component.assets) || component.assets.length === 0) {
+      throw new Error(`${componentName} release entry is incomplete.`);
+    }
+    for (const asset of component.assets) {
+      validateAsset(asset, componentName);
+      const actual = await hashUrl(asset.url);
+      if (actual.size !== asset.size || actual.sha256.toLowerCase() !== asset.sha256.toLowerCase()) {
+        throw new Error(`${componentName}/${asset.name} failed size or SHA-256 verification.`);
+      }
+      count += 1;
+      logger.log(`Verified ${componentName}/${asset.name} (${actual.sha256}).`);
+    }
+  }
+  if (count === 0) throw new Error('No configured release assets were found to verify.');
+  logger.log(`Verified ${count} release asset(s).`);
+}
+
+async function verifyAssets(argv = process.argv.slice(2), logger = console) {
+  const options = parseArgs(argv);
+  if (options.help) {
+    logger.log(usage());
+    return;
+  }
+
+  let manifest;
+  try {
+    manifest = JSON.parse(await fs.readFile(options.manifest, 'utf8'));
+  } catch (error) {
+    throw new Error(`Could not read manifest: ${error.message}`);
+  }
+  await verifyManifest(manifest, options, logger);
+}
+
+if (require.main === module) {
+  verifyAssets().catch((error) => {
+    console.error(`Error: ${error.message}`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { verifyAssets, verifyManifest };

@@ -1,7 +1,8 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "components": {
     "launcher": null,
-    "gamePack": null
+    "client": null,
+    "mods": null
   }
 }

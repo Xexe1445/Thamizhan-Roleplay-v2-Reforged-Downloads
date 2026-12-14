@@ -2,6 +2,7 @@
   "schemaVersion": 2,
   "components": {
     "launcher": null,
-    "client": null
+    "client": null,
+    "mods": null
   }
 }

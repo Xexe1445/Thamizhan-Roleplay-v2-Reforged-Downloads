@@ -4,14 +4,11 @@
 const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
 
-const COMPONENTS = {
-  launcher: 'launcher',
-  'game-pack': 'gamePack'
-};
+const COMPONENTS = ['launcher', 'client', 'mods'];
 
 function usage() {
   return `Usage:
-  node scripts/verify-assets.js [--manifest PATH] [--component launcher|game-pack]
+  node scripts/verify-assets.js [--manifest PATH] [--component launcher|client|mods]
 
 Options:
   --manifest   Manifest path (default: manifests/latest.json)
@@ -27,9 +24,7 @@ function parseArgs(argv) {
       options.help = true;
       continue;
     }
-    if (!['--manifest', '--component'].includes(option)) {
-      throw new Error(`Unknown option: ${option}`);
-    }
+    if (!['--manifest', '--component'].includes(option)) throw new Error(`Unknown option: ${option}`);
     const value = argv[index + 1];
     if (!value || value.startsWith('--')) throw new Error(`Missing value for ${option}`);
     index += 1;
@@ -42,9 +37,7 @@ async function hashUrl(url) {
   const headers = { 'User-Agent': 'thamizhan-roleplay-release-verifier' };
   if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   const response = await fetch(url, { headers, redirect: 'follow' });
-  if (!response.ok || !response.body) {
-    throw new Error(`Download failed (${response.status} ${response.statusText}).`);
-  }
+  if (!response.ok || !response.body) throw new Error(`Download failed (${response.status} ${response.statusText}).`);
   const hash = createHash('sha256');
   let size = 0;
   for await (const chunk of response.body) {
@@ -58,7 +51,8 @@ function validateAsset(asset, componentName) {
   if (!asset || typeof asset.name !== 'string' || typeof asset.url !== 'string') {
     throw new Error(`${componentName} contains an incomplete asset entry.`);
   }
-  if (!Number.isSafeInteger(asset.size) || asset.size < 0 || !/^[a-f0-9]{64}$/i.test(asset.sha256 ?? '')) {
+  if (!Number.isSafeInteger(asset.size) || asset.size < 0
+    || !/^[a-f0-9]{64}$/i.test(asset.sha256 ?? '')) {
     throw new Error(`${componentName}/${asset.name} has an invalid size or SHA-256 value.`);
   }
   let url;
@@ -67,28 +61,48 @@ function validateAsset(asset, componentName) {
   } catch {
     throw new Error(`${componentName}/${asset.name} has an invalid asset URL.`);
   }
-  if (url.protocol !== 'https:' || url.hostname !== 'github.com' || !url.pathname.includes('/releases/download/')) {
+  if (url.protocol !== 'https:' || url.hostname !== 'github.com'
+    || !url.pathname.includes('/releases/download/')) {
     throw new Error(`${componentName}/${asset.name} is not a GitHub Release asset URL.`);
+  }
+  if (componentName !== 'launcher' && !asset.name.toLowerCase().endsWith('.zip')) {
+    throw new Error(`${componentName}/${asset.name} must be a .zip archive.`);
   }
 }
 
 async function verifyManifest(manifest, options = {}, logger = console) {
-  if (manifest.schemaVersion !== 1 || !manifest.components || typeof manifest.components !== 'object') {
+  if (manifest.schemaVersion !== 2
+    || !manifest.components
+    || typeof manifest.components !== 'object'
+    || Array.isArray(manifest.components)) {
     throw new Error('Manifest has an unsupported structure.');
   }
-  if (options.component && !Object.hasOwn(COMPONENTS, options.component)) {
-    throw new Error('--component must be launcher or game-pack.');
+  const componentKeys = Object.keys(manifest.components);
+  if (componentKeys.length !== COMPONENTS.length
+    || COMPONENTS.some((key) => !Object.hasOwn(manifest.components, key))
+    || componentKeys.some((key) => !COMPONENTS.includes(key))) {
+    throw new Error('Manifest must contain exactly launcher, client, and mods components.');
+  }
+  if (options.component && !COMPONENTS.includes(options.component)) {
+    throw new Error('--component must be launcher, client, or mods.');
   }
 
-  const selections = options.component
-    ? [[options.component, COMPONENTS[options.component]]]
-    : Object.entries(COMPONENTS);
+  const selections = options.component ? [options.component] : COMPONENTS;
   let count = 0;
-  for (const [componentName, key] of selections) {
-    const component = manifest.components[key];
+  for (const componentName of selections) {
+    const component = manifest.components[componentName];
     if (component === null || component === undefined) continue;
-    if (typeof component.version !== 'string' || !component.version || !Array.isArray(component.assets) || component.assets.length === 0) {
-      throw new Error(`${componentName} release entry is incomplete.`);
+    if (!component || typeof component.version !== 'string' || !component.version
+      || typeof component.releaseUrl !== 'string'
+      || !component.releaseUrl.startsWith('https://github.com/')
+      || typeof component.releaseNotes !== 'string'
+      || (component.publishedAt !== null && typeof component.publishedAt !== 'string')
+      || !Array.isArray(component.assets)
+      || component.assets.length === 0) {
+      throw new Error(`${componentName} release entry is malformed.`);
+    }
+    if (componentName !== 'launcher' && component.assets.length !== 1) {
+      throw new Error(`${componentName} must contain exactly one ZIP asset.`);
     }
     for (const asset of component.assets) {
       validateAsset(asset, componentName);
@@ -110,7 +124,6 @@ async function verifyAssets(argv = process.argv.slice(2), logger = console) {
     logger.log(usage());
     return;
   }
-
   let manifest;
   try {
     manifest = JSON.parse(await fs.readFile(options.manifest, 'utf8'));

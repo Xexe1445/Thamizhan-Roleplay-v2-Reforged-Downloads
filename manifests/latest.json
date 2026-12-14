@@ -2,7 +2,20 @@
   "schemaVersion": 2,
   "components": {
     "launcher": null,
-    "client": null,
+    "client": {
+      "version": "trp-game-pack-v1.0.0",
+      "releaseUrl": "https://github.com/Xexe1445/Thamizhan-Roleplay-v2-Reforged-Downloads/releases/tag/trp-game-pack-v1.0.0",
+      "releaseNotes": "",
+      "publishedAt": "2026-12-13T16:35:17Z",
+      "assets": [
+        {
+          "name": "Thamizhan.Roleplay.v2.No-Mod.zip",
+          "url": "https://github.com/Xexe1445/Thamizhan-Roleplay-v2-Reforged-Downloads/releases/download/trp-game-pack-v1.0.0/Thamizhan.Roleplay.v2.No-Mod.zip",
+          "size": 1119008484,
+          "sha256": "104b96d8c7c75c2319163ed18b3d82043eac4376a0378c85087edc3a784278a4"
+        }
+      ]
+    },
     "mods": null
   }
 }

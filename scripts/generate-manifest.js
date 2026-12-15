@@ -302,6 +302,21 @@ async function hashHostedAsset(url) {
   return { sha256: hash.digest('hex'), size };
 }
 
+async function readHostedJson(url) {
+  const headers = { 'User-Agent': 'thamizhan-roleplay-release-manifest', Accept: 'application/json' };
+  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  const response = await fetch(url, { headers, redirect: 'follow' });
+  if (!response.ok || !response.body) throw new Error(`Could not read the GitHub Release asset (${response.status} ${response.statusText}).`);
+  const chunks = [];
+  for await (const chunk of response.body) chunks.push(Buffer.from(chunk));
+  const bytes = Buffer.concat(chunks);
+  try {
+    return { bytes, inventory: JSON.parse(bytes.toString('utf8')) };
+  } catch (error) {
+    throw new Error(`The client inventory sidecar is not valid JSON: ${error.message}`);
+  }
+}
+
 async function resolveSafeFile(filePath) {
   if (path.isAbsolute(filePath) || path.win32.isAbsolute(filePath)
     || /^[a-zA-Z]:/.test(filePath) || filePath.split(/[\\/]+/).includes('..')) {
@@ -362,8 +377,14 @@ async function buildComponent(options, logger = console) {
   if (release.tag_name !== options.tag) throw new Error('GitHub returned a different release tag.');
   if (release.draft || release.prerelease) throw new Error('Only published, stable releases can be added to the production manifest.');
   if (!release.html_url || !Array.isArray(release.assets)) throw new Error('GitHub release metadata is incomplete.');
-  if (options.component !== 'launcher' && release.assets.length !== 1) {
+  if (options.component === 'mods' && release.assets.length !== 1) {
     throw new Error(`A ${options.component} GitHub Release must contain exactly one ZIP asset.`);
+  }
+  if (options.component === 'client') {
+    const zipAssets = release.assets.filter((asset) => typeof asset.name === 'string' && asset.name.toLowerCase().endsWith('.zip'));
+    const inventoryAssets = release.assets.filter((asset) => typeof asset.name === 'string' && asset.name.toLowerCase().endsWith('.json'));
+    if (zipAssets.length !== 1) throw new Error('A client GitHub Release must contain exactly one ZIP asset.');
+    if (inventoryAssets.length !== 1) throw new Error('A client GitHub Release must contain exactly one client inventory JSON sidecar.');
   }
 
   const assets = [];
@@ -413,13 +434,55 @@ async function buildComponent(options, logger = console) {
   }
   }
 
-  return {
+  let inventory;
+  if (options.component === 'client') {
+    const zipAsset = assets[0];
+    const inventoryAsset = release.assets.find((asset) =>
+      typeof asset.name === 'string' && asset.name.toLowerCase().endsWith('.json'));
+    if (!inventoryAsset
+      || typeof inventoryAsset.browser_download_url !== 'string'
+      || !Number.isSafeInteger(inventoryAsset.size)
+      || inventoryAsset.size < 1
+      || typeof inventoryAsset.digest !== 'string'
+      || !/^sha256:[a-f0-9]{64}$/i.test(inventoryAsset.digest)) {
+      throw new Error('The client inventory sidecar has incomplete or invalid GitHub Release metadata.');
+    }
+    const { bytes, inventory: inventoryJson } = await readHostedJson(inventoryAsset.browser_download_url);
+    const actual = createHash('sha256').update(bytes).digest('hex');
+    if (bytes.length !== inventoryAsset.size
+      || actual !== inventoryAsset.digest.slice('sha256:'.length).toLowerCase()) {
+      throw new Error('The client inventory sidecar does not match the published GitHub size or SHA-256 digest.');
+    }
+    if (!inventoryJson || typeof inventoryJson !== 'object' || Array.isArray(inventoryJson)
+      || inventoryJson.schemaVersion !== 1
+      || inventoryJson.version !== options.tag
+      || !Array.isArray(inventoryJson.files)
+      || inventoryJson.files.length !== 479
+      || !inventoryJson.archive
+      || inventoryJson.archive.name !== zipAsset.name
+      || inventoryJson.archive.size !== zipAsset.size
+      || String(inventoryJson.archive.sha256).toLowerCase() !== zipAsset.sha256) {
+      throw new Error('The client inventory sidecar does not describe the exact published client ZIP.');
+    }
+    inventory = {
+      name: inventoryAsset.name,
+      url: inventoryAsset.browser_download_url,
+      size: inventoryAsset.size,
+      sha256: inventoryAsset.digest.slice('sha256:'.length).toLowerCase(),
+      fileCount: inventoryJson.files.length
+    };
+    logger.log(`Verified GitHub inventory sidecar (${inventory.sha256}).`);
+  }
+
+  const component = {
     version: release.tag_name,
     releaseUrl: release.html_url,
     releaseNotes: typeof release.body === 'string' ? release.body : '',
     publishedAt: release.published_at ?? null,
     assets
   };
+  if (inventory) component.inventory = inventory;
+  return component;
 }
 
 async function generateManifest(argv = process.argv.slice(2), logger = console) {

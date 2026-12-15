@@ -70,6 +70,31 @@ function validateAsset(asset, componentName) {
   }
 }
 
+function validateInventory(inventory, componentName) {
+  if (!inventory || typeof inventory !== 'object' || Array.isArray(inventory)
+    || typeof inventory.name !== 'string'
+    || !inventory.name.toLowerCase().endsWith('.json')
+    || typeof inventory.url !== 'string'
+    || !Number.isSafeInteger(inventory.size)
+    || inventory.size < 1
+    || inventory.size > 8 * 1024 * 1024
+    || !/^[a-f0-9]{64}$/i.test(inventory.sha256 ?? '')
+    || !Number.isSafeInteger(inventory.fileCount)
+    || inventory.fileCount !== 479) {
+    throw new Error(`${componentName} inventory sidecar metadata is invalid.`);
+  }
+  let url;
+  try {
+    url = new URL(inventory.url);
+  } catch {
+    throw new Error(`${componentName} inventory sidecar has an invalid URL.`);
+  }
+  if (url.protocol !== 'https:' || url.hostname !== 'github.com'
+    || !url.pathname.includes('/releases/download/')) {
+    throw new Error(`${componentName} inventory sidecar is not a GitHub Release asset URL.`);
+  }
+}
+
 async function verifyManifest(manifest, options = {}, logger = console) {
   if (manifest.schemaVersion !== 2
     || !manifest.components
@@ -112,6 +137,39 @@ async function verifyManifest(manifest, options = {}, logger = console) {
       }
       count += 1;
       logger.log(`Verified ${componentName}/${asset.name} (${actual.sha256}).`);
+    }
+    if (componentName === 'client') {
+      if (!Object.hasOwn(component, 'inventory') || component.inventory === null) {
+        throw new Error('client is missing its inventory sidecar metadata.');
+      }
+      validateInventory(component.inventory, componentName);
+      const actual = await hashUrl(component.inventory.url);
+      if (actual.size !== component.inventory.size
+        || actual.sha256.toLowerCase() !== component.inventory.sha256.toLowerCase()) {
+        throw new Error(`client/${component.inventory.name} failed size or SHA-256 verification.`);
+      }
+      let inventoryJson;
+      try {
+        const response = await fetch(component.inventory.url);
+        inventoryJson = await response.json();
+      } catch (error) {
+        throw new Error(`Could not validate client inventory sidecar: ${error.message}`);
+      }
+      if (!inventoryJson || inventoryJson.schemaVersion !== 1
+        || inventoryJson.version !== component.version
+        || !Array.isArray(inventoryJson.files)
+        || inventoryJson.files.length !== component.inventory.fileCount) {
+        throw new Error('client inventory sidecar JSON has an invalid schema or file count.');
+      }
+      const zip = component.assets[0];
+      if (!inventoryJson.archive
+        || inventoryJson.archive.name !== zip.name
+        || inventoryJson.archive.size !== zip.size
+        || String(inventoryJson.archive.sha256).toLowerCase() !== zip.sha256.toLowerCase()) {
+        throw new Error('client inventory sidecar does not describe the exact published client ZIP.');
+      }
+      count += 1;
+      logger.log(`Verified client/${component.inventory.name} (${actual.sha256}).`);
     }
   }
   if (count === 0) throw new Error('No configured release assets were found to verify.');

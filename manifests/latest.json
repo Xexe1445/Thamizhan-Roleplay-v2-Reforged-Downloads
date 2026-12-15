@@ -14,7 +14,14 @@
           "size": 1119008484,
           "sha256": "104b96d8c7c75c2319163ed18b3d82043eac4376a0378c85087edc3a784278a4"
         }
-      ]
+      ],
+      "inventory": {
+        "name": "client-inventory-v1.0.0.json",
+        "url": "https://github.com/Xexe1445/Thamizhan-Roleplay-v2-Reforged-Downloads/releases/download/trp-game-pack-v1.0.0/client-inventory-v1.0.0.json",
+        "size": 75356,
+        "sha256": "18abb9583b9547b4c8cd482c17ccbd19226d5e0f9476f66f0f3eea1e7b96ced7",
+        "fileCount": 479
+      }
     },
     "mods": null
   }

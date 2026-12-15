@@ -123,6 +123,26 @@ function args(component, tag, file, output) {
   return result;
 }
 
+function makeInventory(tag, zipAsset, fileCount = 479) {
+  const archiveSha256 = zipAsset.digest
+    ? zipAsset.digest.slice('sha256:'.length)
+    : sha256(Buffer.from('client'));
+  return {
+    schemaVersion: 1,
+    version: tag,
+    archive: {
+      name: zipAsset.name,
+      size: zipAsset.size,
+      sha256: archiveSha256
+    },
+    files: Array.from({ length: fileCount }, (_, index) => ({
+      path: `file-${index}.txt`,
+      size: 1,
+      sha256: '0'.repeat(64)
+    }))
+  };
+}
+
 test('empty manifest uses schema 2 with launcher, client, and mods', async (t) => {
   const dir = await makeTempDir(t);
   const output = path.join(dir, 'latest.json');
@@ -171,8 +191,18 @@ test('client registers exact GitHub metadata without a local ZIP and preserves e
     browser_download_url: 'https://github.com/test-owner/test-repo/releases/download/trp-game-pack-v1.0.0/Thamizhan.Roleplay.v2.No-Mod.zip',
     digest: 'sha256:104b96d8c7c75c2319163ed18b3d82043eac4376a0378c85087edc3a784278a4'
   }];
+  const inventoryJson = makeInventory('trp-game-pack-v1.0.0', release.assets[0]);
+  const inventoryBytes = Buffer.from(JSON.stringify(inventoryJson));
+  release.assets.push({
+    name: 'client-inventory-v1.0.0.json',
+    size: inventoryBytes.length,
+    browser_download_url: 'https://github.com/test-owner/test-repo/releases/download/trp-game-pack-v1.0.0/client-inventory-v1.0.0.json',
+    digest: `sha256:${sha256(inventoryBytes)}`
+  });
   release.html_url = 'https://github.com/Xexe1445/Thamizhan-Roleplay-v2-Reforged-Downloads/releases/tag/trp-game-pack-v1.0.0';
-  mockGitHub(t, [{ release, files: [] }]);
+  mockGitHub(t, [{ release, files: [
+    { name: 'client-inventory-v1.0.0.json', bytes: inventoryBytes }
+  ] }]);
 
   await generateManifest(args('client', 'trp-game-pack-v1.0.0', null, output), silentLogger);
   const manifest = JSON.parse(await fs.readFile(output, 'utf8'));
@@ -188,7 +218,14 @@ test('client registers exact GitHub metadata without a local ZIP and preserves e
       url: release.assets[0].browser_download_url,
       size: 1119008484,
       sha256: '104b96d8c7c75c2319163ed18b3d82043eac4376a0378c85087edc3a784278a4'
-    }]
+    }],
+    inventory: {
+      name: 'client-inventory-v1.0.0.json',
+      url: release.assets[1].browser_download_url,
+      size: inventoryBytes.length,
+      sha256: sha256(inventoryBytes),
+      fileCount: 479
+    }
   });
 });
 
@@ -200,7 +237,14 @@ test('client rejects missing GitHub digest and multiple or non-ZIP release asset
     bytes: Buffer.from('client')
   }]);
   delete releaseWithoutDigest.assets[0].digest;
-  mockGitHub(t, [{ release: releaseWithoutDigest, files: [] }]);
+  const inventoryBytes = Buffer.from(JSON.stringify(makeInventory('client-v1', releaseWithoutDigest.assets[0])));
+  releaseWithoutDigest.assets.push({
+    name: 'client-inventory-v1.json',
+    size: inventoryBytes.length,
+    browser_download_url: 'https://github.com/test-owner/test-repo/releases/download/client-v1/client-inventory-v1.json',
+    digest: `sha256:${sha256(inventoryBytes)}`
+  });
+  mockGitHub(t, [{ release: releaseWithoutDigest, files: [{ name: 'client-inventory-v1.json', bytes: inventoryBytes }] }]);
   await assert.rejects(
     generateManifest(args('client', 'client-v1', null, output), silentLogger),
     /trustworthy SHA-256 digest/
@@ -318,16 +362,82 @@ test('rejects draft and prerelease releases before writing a manifest', async (t
 test('verifier enforces schema 2, ZIP counts, size, hash, and URLs', async (t) => {
   const bytes = Buffer.from('asset');
   const url = 'https://github.com/test-owner/test-repo/releases/download/v1/client.zip';
+  const inventoryUrl = 'https://github.com/test-owner/test-repo/releases/download/v1/client-inventory-v1.json';
+  const inventoryJson = {
+    schemaVersion: 1,
+    version: 'v1',
+    archive: { name: 'client.zip', size: bytes.length, sha256: sha256(bytes) },
+    files: Array.from({ length: 479 }, (_, index) => ({
+      path: `file-${index}.txt`,
+      size: 1,
+      sha256: '0'.repeat(64)
+    }))
+  };
+  const inventoryBytes = Buffer.from(JSON.stringify(inventoryJson));
   const base = {
     schemaVersion: 2,
     components: {
       launcher: null,
-      client: { version: 'v1', releaseUrl: 'https://github.com/test-owner/test-repo/releases/tag/v1', releaseNotes: '', publishedAt: null, assets: [{ name: 'client.zip', url, size: bytes.length, sha256: sha256(bytes) }] },
+      client: {
+        version: 'v1',
+        releaseUrl: 'https://github.com/test-owner/test-repo/releases/tag/v1',
+        releaseNotes: '',
+        publishedAt: null,
+        assets: [{ name: 'client.zip', url, size: bytes.length, sha256: sha256(bytes) }],
+        inventory: {
+          name: 'client-inventory-v1.json',
+          url: inventoryUrl,
+          size: inventoryBytes.length,
+          sha256: sha256(inventoryBytes),
+          fileCount: 479
+        }
+      },
       mods: null
     }
   };
-  t.mock.method(globalThis, 'fetch', async () => new Response(bytes, { status: 200 }));
+  t.mock.method(globalThis, 'fetch', async (input) => {
+    const requested = String(input);
+    return new Response(requested === inventoryUrl ? inventoryBytes : bytes, { status: 200 });
+  });
   await verifyManifest(base, {}, silentLogger);
+  await assert.rejects(verifyManifest({
+    ...base,
+    components: {
+      launcher: null,
+      client: { ...base.components.client, inventory: null },
+      mods: null
+    }
+  }, {}, silentLogger), /missing its inventory sidecar/);
+  await assert.rejects(verifyManifest({
+    ...base,
+    components: {
+      ...base.components,
+      client: {
+        ...base.components.client,
+        inventory: { ...base.components.client.inventory, url: 'https://example.com/client-inventory-v1.json' }
+      }
+    }
+  }, {}, silentLogger), /not a GitHub Release asset URL/);
+  await assert.rejects(verifyManifest({
+    ...base,
+    components: {
+      ...base.components,
+      client: {
+        ...base.components.client,
+        inventory: { ...base.components.client.inventory, size: inventoryBytes.length + 1 }
+      }
+    }
+  }, {}, silentLogger), /failed size or SHA-256/);
+  await assert.rejects(verifyManifest({
+    ...base,
+    components: {
+      ...base.components,
+      client: {
+        ...base.components.client,
+        inventory: { ...base.components.client.inventory, sha256: '0'.repeat(64) }
+      }
+    }
+  }, {}, silentLogger), /failed size or SHA-256/);
 
   await assert.rejects(verifyManifest({ ...base, schemaVersion: 1 }, {}, silentLogger), /unsupported structure/);
   await assert.rejects(verifyManifest({
